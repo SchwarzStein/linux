@@ -425,7 +425,7 @@ static int lwfp_kvm_handle_flags(struct lwfp *lwfp,
 #else
 		return -EOPNOTSUPP;
 #endif
-		trace_printk("KVM:done update vcpu ip\n");
+		//trace_printk("KVM:done update vcpu ip\n");
 	}
 
 	if (flags & LWFP_FLAG_SINGLE_STEP) {
@@ -513,7 +513,7 @@ lwfp_sgx_get_gprs_sgx_addr(struct task_struct *task, u64 enclave_base, u64 tcs_a
 
 	if (tcs.cssa == 0 || tcs.ossa == 0)
 		return NULL;
-	//trace_printk("read tcs succesfully base %llx ossa %llx cssa %d \n", enclave_base, tcs.ossa, tcs.cssa);
+	//nrace_printk("read tcs succesfully base %llx ossa %llx cssa %d \n", enclave_base, tcs.ossa, tcs.cssa);
 	gprs_sgx_addr = enclave_base + tcs.ossa + ((u64)ssa_framesize * tcs.cssa );
 	//trace_printk("gprs_sgx %llx\n", gprs_sgx_addr);
 	gprs_sgx_addr = gprs_sgx_addr - sizeof(gprs_t);
@@ -1189,7 +1189,7 @@ lwfp_match_extended(struct lwfp *lwfp,
 	int ret;
 	ret = lwfp_match_regs_attr(lwfp ? lwfp->attr : NULL,
 				    regs);
-	trace_printk("return value: %d matching extended for rip %lx, rbx %lx",ret, regs->ip, regs->bx);
+	//trace_printk("return value: %d matching extended for rip %lx, rbx %lx",ret, regs->ip, regs->bx);
 	return ret;
 }
 
@@ -1559,7 +1559,7 @@ int lwfp_handle_kvm_exception_context(struct kvm_vcpu *vcpu,
 	pid = task_tgid_nr(current);
 	tid = task_pid_nr(current);
 
-	trace_printk("KVM_EXIT_DEBUG pid: %d tid: %d\n", pid, tid);
+	//trace_printk("KVM_EXIT_DEBUG pid: %d tid: %d\n", pid, tid);
 
 	proc_item = lwfp_get_process_node(pid);
 	if (!proc_item) {
@@ -1569,11 +1569,11 @@ int lwfp_handle_kvm_exception_context(struct kvm_vcpu *vcpu,
 
 	thread_item = lwfp_get_thread_node(proc_item, tid);
 	if (!thread_item) {
-		trace_printk("thread item not found\n");
+		//trace_printk("thread item not found\n");
 		process_node_put(proc_item);
 		return orig_ret;
 	}
-	trace_printk("vcpu ip is 0x%lx\n", instruction_pointer(regs));
+	//trace_printk("vcpu ip is 0x%lx\n", instruction_pointer(regs));
 
 	rcu_read_lock();
 
@@ -1753,13 +1753,13 @@ search_for_event(pid_t pid,
 	thread_item = lwfp_get_thread_node(proc_item, tid);
 	if (!thread_item) {
 		process_node_put(proc_item);
-		trace_printk("thread not found pid: %d tid %d rip:%lx bx: %lx\n", pid, tid, regs->ip, regs->bx);
+		//trace_printk("thread not found pid: %d tid %d rip:%lx bx: %lx\n", pid, tid, regs->ip, regs->bx);
 		return NULL;
 	}
 
 	rcu_read_lock();
 
-	trace_printk("searching for event pid %d:tid %d , ip: %lx\n",pid,tid,regs->ip);
+	//trace_printk("searching for event pid %d:tid %d , ip: %lx\n",pid,tid,regs->ip);
 	list_for_each_entry_rcu(lwfp,
 				&thread_item->lwfp_list,
 				node) {
@@ -1779,7 +1779,7 @@ search_for_event(pid_t pid,
 			break;
 
 		case LWFP_TYPE_EXTENDED:
-			trace_printk("lwfp matching type extended\n");
+			//trace_printk("lwfp matching type extended\n");
 			if (instruction_pointer(regs) != lwfp->config1)
 				continue;
 
@@ -1814,7 +1814,7 @@ search_for_event(pid_t pid,
 
 	if (found > 0 && !refcount_inc_not_zero(&lwfp->refs))
 		found = 0;
-	trace_printk("found lwfp of type %d\n", lwfp->type);
+	//trace_printk("found lwfp of type %d\n", lwfp->type);
 
 	rcu_read_unlock();
 
@@ -1980,8 +1980,8 @@ static int lwfp_event_init(struct perf_event *event)
 		tid = task_pid_nr(current);
 	}
 
-	trace_printk("create new event for pid %d tid %d config1 %llx config2 %llx\n",
-			pid ,tid, event->attr.config1, event->attr.config2);
+	//trace_printk("create new event for pid %d tid %d config1 %llx config2 %llx\n",
+	//		pid ,tid, event->attr.config1, event->attr.config2);
 
 
 	proc_item = get_process(pid);
@@ -2024,10 +2024,10 @@ static int lwfp_event_init(struct perf_event *event)
 	if (!lwfp) {
 		//trace_printk("failed to add new lwfp\n");
 		goto thread_cleanup;
-	} else {
-		trace_printk("added pid %d, tid %d, ip: %llx, type %d\n",
+	} //else {
+	//	trace_printk("added pid %d, tid %d, ip: %llx, type %d\n",
 				pid, tid, event->attr.config1, event->attr.bp_type);
-	}
+//	}
 //HERE WE ARE TO FIX THIS ISSUE!
 	add_event_to_thread(lwfp, thread);//add event to thread --> do this in add
 
