@@ -1972,9 +1972,13 @@ static int lwfp_event_init(struct perf_event *event)
 	    event->attr.config2 == 0)
 		return -EINVAL;
 //	trace_printk("create new event pid %d: tid %d\n",task_tgid_nr(current), task_pid_nr(current));
-
-	pid = task_tgid_nr(current);
-	tid = task_pid_nr(current);
+	if (event->hw.target) {
+		pid = task_tgid_nr(event->hw.target);
+		tid = task_pid_nr(event->hw.target);
+	} else {
+		pid = task_tgid_nr(current);
+		tid = task_pid_nr(current);
+	}
 
 	trace_printk("create new event for pid %d tid %d config1 %llx config2 %llx\n",
 			pid ,tid, event->attr.config1, event->attr.config2);
