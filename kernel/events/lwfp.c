@@ -158,8 +158,30 @@ typedef struct gprs gprs_t;
 
 static_assert(sizeof(gprs_t) == 184, "gprs_t must match SGX GPRSGX layout");
 
-#define SGX_GPRSGX_RFLAGS_OFFSET	offsetof(gprs_t, rflags)
-#define SGX_GPRSGX_RIP_OFFSET		offsetof(gprs_t, rip)
+#define SGX_GPRSGX_RAX_OFFSET       offsetof(gprs_t, rax)
+#define SGX_GPRSGX_RCX_OFFSET       offsetof(gprs_t, rcx)
+#define SGX_GPRSGX_RDX_OFFSET       offsetof(gprs_t, rdx)
+#define SGX_GPRSGX_RSP_OFFSET       offsetof(gprs_t, rsp)
+#define SGX_GPRSGX_RBP_OFFSET       offsetof(gprs_t, rbp)
+#define SGX_GPRSGX_RSI_OFFSET       offsetof(gprs_t, rsi)
+#define SGX_GPRSGX_RDI_OFFSET       offsetof(gprs_t, rdi)
+#define SGX_GPRSGX_R8_OFFSET        offsetof(gprs_t, r8)
+#define SGX_GPRSGX_R9_OFFSET        offsetof(gprs_t, r9)
+#define SGX_GPRSGX_R10_OFFSET       offsetof(gprs_t, r10)
+#define SGX_GPRSGX_R11_OFFSET       offsetof(gprs_t, r11)
+#define SGX_GPRSGX_R12_OFFSET       offsetof(gprs_t, r12)
+#define SGX_GPRSGX_R13_OFFSET       offsetof(gprs_t, r13)
+#define SGX_GPRSGX_R14_OFFSET       offsetof(gprs_t, r14)
+#define SGX_GPRSGX_R15_OFFSET       offsetof(gprs_t, r15)
+#define SGX_GPRSGX_RFLAGS_OFFSET    offsetof(gprs_t, rflags)
+#define SGX_GPRSGX_RIP_OFFSET       offsetof(gprs_t, rip)
+#define SGX_GPRSGX_URSP_OFFSET      offsetof(gprs_t, ursp)
+#define SGX_GPRSGX_URBP_OFFSET      offsetof(gprs_t, urbp)
+#define SGX_GPRSGX_EXITINFO_OFFSET  offsetof(gprs_t, exitinfo)
+#define SGX_GPRSGX_RESERVED_OFFSET  offsetof(gprs_t, reserved)
+#define SGX_GPRSGX_AEXNOTIFY_OFFSET offsetof(gprs_t, aexnotify)
+#define SGX_GPRSGX_FSBASE_OFFSET    offsetof(gprs_t, fsbase)
+#define SGX_GPRSGX_GSBASE_OFFSET    offsetof(gprs_t, gsbase)`
 
 struct lwfp {
 	u64 base_addr;
@@ -423,7 +445,7 @@ static int lwfp_kvm_handle_flags(struct lwfp *lwfp,
 #else
 		return -EOPNOTSUPP;
 #endif
-		trace_printk("KVM:done update vcpu ip\n");
+		//trace_printk("KVM:done update vcpu ip\n");
 	}
 
 	if (flags & LWFP_FLAG_SINGLE_STEP) {
@@ -443,7 +465,7 @@ static int lwfp_kvm_handle_flags(struct lwfp *lwfp,
  * since gprs_sgx_addr is derived from user-controlled enclave_base,
  * ssa_framesize, and TCS values.
  */
-static int lwfp_sgx_validate_user_range(struct task_struct *task,
+static int inline lwfp_sgx_validate_user_range(struct task_struct *task,
 					unsigned long addr,
 					size_t len)
 {
@@ -479,7 +501,7 @@ out_unlock:
  * that [addr, addr + len) is a userspace range fully contained in
  * the task's mm.
  */
-static int lwfp_sgx_access_enclave(struct task_struct *task,
+static int inline lwfp_sgx_access_enclave(struct task_struct *task,
 				   unsigned long addr,
 				   void *buf,
 				   size_t len,
@@ -491,11 +513,6 @@ static int lwfp_sgx_access_enclave(struct task_struct *task,
 	if (!task || !task->mm || !addr || !buf || !len)
 		return -EINVAL;
 
-	ret = lwfp_sgx_validate_user_range(task, addr, len);
-	if (ret < 0) {
-		//trace_printk("failed access enclave: validate user range 0x%lx len %ld\n", addr, len);
-		return ret;
-	}
 
 	access_ret = access_process_vm(task,
 				       addr,
@@ -516,25 +533,32 @@ static int lwfp_sgx_access_enclave(struct task_struct *task,
  * task's enclave VMA before returning it.
  */
 static void *
-lwfp_sgx_get_gprs_sgx_addr(struct task_struct *task, u64 enclave_base, u64 tcs_addr,
+inline lwfp_sgx_get_gprs_sgx_addr(struct task_struct *task, u64 enclave_base, u64 tcs_addr,
 			 u32 ssa_framesize)
 {
 	u64 gprs_sgx_addr;
-	struct tcs tcs;
+	struct tcs tcs = {0};
 	int ret;
 
 	if (!task || !tcs_addr || !ssa_framesize)
 		return NULL;
-
+	
+	//trace_printk("original tcs address 0x%llx\n", tcs_addr);
+	tcs_addr = tcs_addr + offsetof(struct tcs, ossa);
+	//trace_printk("new tcs address %llx \n",tcs_addr);
 	ret = lwfp_sgx_access_enclave(
-			task, tcs_addr,
-			&tcs, 40,/*only obtain till oentry*/
+			task,tcs_addr ,
+			&tcs.ossa, 12,/*read only cssa and ssa ~800ns*/
 			false);
-	if (ret != 40)
+	if (ret != 12) {
+	//	trace_printk("failed to read tcs\n");
 		return NULL;
+	}
 
-	if (tcs.cssa == 0 || tcs.ossa == 0)
+	if (tcs.cssa == 0 || tcs.ossa == 0) {
+	//	trace_printk("invalid values for tcs %llx. ossa: %lld :cssa %d",tcs_addr,tcs.ossa,tcs.cssa);
 		return NULL;
+	}
 	//trace_printk("read tcs succesfully base %llx ossa %llx cssa %d \n", enclave_base, tcs.ossa, tcs.cssa);
 	gprs_sgx_addr = enclave_base + tcs.ossa + ((u64)ssa_framesize * tcs.cssa );
 	//trace_printk("gprs_sgx %llx\n", gprs_sgx_addr);
@@ -691,10 +715,12 @@ int lwfp_exceptions_notify(struct notifier_block *unused,
 			   void *data)
 {
 	struct die_args *args = data;
-	struct lwfp_sgx_match_state sgx_state = {};
+	struct lwfp_sgx_match_state sgx_state = {0};
 	struct pt_regs *regs;
 	struct lwfp *lwfp;
 	int ret;
+	u64 start = 0;
+	u64 end = 0;
 
 	sgx_state.gprs_valid = 0;
 
@@ -704,6 +730,7 @@ int lwfp_exceptions_notify(struct notifier_block *unused,
 	if (!args || !args->regs)
 		return NOTIFY_DONE;
 
+	start = ktime_get_ns();
 	regs = args->regs;
 
 	if (!user_mode(regs))
@@ -713,13 +740,15 @@ int lwfp_exceptions_notify(struct notifier_block *unused,
 				regs,
 				&sgx_state);
 	if (!lwfp) {
-		trace_printk("failed to find event\n");
+		//trace_printk("failed to find event\n");
 		return NOTIFY_DONE;
 	}
 
 	ret = execute_event(lwfp, regs, &sgx_state);
 
 	lwfp_put(lwfp);
+	end = ktime_get_ns();
+	trace_printk("lwfp excptions took %lld\n", end-start);
 
 	if (ret < 0)
 		return NOTIFY_DONE;
@@ -1211,24 +1240,33 @@ lwfp_match_extended(struct lwfp *lwfp,
 	int ret;
 	ret = lwfp_match_regs_attr(lwfp ? lwfp->attr : NULL,
 				    regs);
-	trace_printk("return value: %d matching extended for rip %lx, rbx %lx",ret, regs->ip, regs->bx);
+	//trace_printk("return value: %d matching extended for rip %lx, rbx %lx",ret, regs->ip, regs->bx);
 	return ret;
 }
 
-int lwfp_report_extended_event(struct pt_regs *regs, u64 supported_flags)
+int lwfp_report_extended_event(struct pt_regs *regs, u64 *flags)
 {
 	struct process_node *proc;
 	struct thread_node *thread;
 	struct lwfp *lwfp;
+	struct pt_regs original_regs;
 	unsigned long irq_flags;
-	int ret = 0;
+	u64 combined_flags = 0;
+	int ret = -ENOENT;
+
+	if (!flags)
+		return -EINVAL;
+
+	*flags = 0;
 
 	if (!regs)
 		return -EINVAL;
 
+	original_regs = *regs;
+
 	proc = lwfp_get_process_node(task_tgid_nr(current));
 	if (!proc)
-		return 0;
+		return -ENOENT;
 
 	thread = lwfp_get_thread_node(proc, task_pid_nr(current));
 	if (!thread)
@@ -1237,19 +1275,21 @@ int lwfp_report_extended_event(struct pt_regs *regs, u64 supported_flags)
 	rcu_read_lock();
 	list_for_each_entry_rcu(lwfp, &thread->lwfp_list, node) {
 		if (lwfp->type != LWFP_TYPE_EXTENDED ||
-		    instruction_pointer(regs) != lwfp->config1 ||
-		    !lwfp_match_extended(lwfp, regs))
+		    instruction_pointer(&original_regs) != lwfp->config1 ||
+		    !lwfp_match_extended(lwfp, &original_regs))
 			continue;
+
+		combined_flags |= lwfp->attr->flags;
 
 		local_irq_save(irq_flags);
 		perf_bp_event(lwfp->event, regs);
 		local_irq_restore(irq_flags);
-		ret = lwfp_extended_handle_flags(lwfp, regs, supported_flags);
-		if (!ret)
-			ret = 1;
-		break;
+
+		ret = 1;
 	}
 	rcu_read_unlock();
+
+	*flags = combined_flags;
 	thread_node_put(thread);
 out_proc:
 	process_node_put(proc);
@@ -1288,6 +1328,16 @@ lwfp_match_sgx(struct lwfp *lwfp,
 	u64 rip_addr;
 	size_t i;
 	int ret;
+	u64 start0 = 0;
+	u64 end0 = 0;
+	u64 start1 = 0;
+	u64 end1 = 0;
+	u64 start2 = 0;
+	u64 end2 = 0;
+	u64 start3 = 0;
+	u64 end3 = 0;
+
+
 
 	if (!lwfp || !lwfp->attr || !lwfp->sgx_attr ||
 	    !task || !regs || !state)
@@ -1310,14 +1360,23 @@ lwfp_match_sgx(struct lwfp *lwfp,
 
 	if (!state->gprs_valid) {
 		void *addr;
-		//trace_printk("reading gprs\n");
+		trace_printk("reading gprs\n");
 
+//		ret = lwfp_sgx_validate_user_range(task, addr, len);
+//		if (ret < 0) {
+			//trace_printk("failed access enclave: validate user range 0x%lx len %ld\n", addr, len);
+//			return -EFAULT;
+//		}
+
+		start0 = ktime_get_ns();
 		addr = lwfp_sgx_get_gprs_sgx_addr(
 			task,
 			lwfp->sgx_attr->enclave_base,
 			tcs_addr,
 			lwfp->sgx_attr->ssa_framesize);
+		end0 = ktime_get_ns();
 		if (!addr) {
+			trace_printk("failed to read gprs address\n");
 			return -EFAULT;
 		}
 
@@ -1325,28 +1384,34 @@ lwfp_match_sgx(struct lwfp *lwfp,
 		/*lets compare the rip first*/
 		rip_addr = ((u64)addr) + offsetof(struct gprs, rip);
 
+		start1 = ktime_get_ns();
 		ret = lwfp_sgx_access_enclave(
 				task,
 				rip_addr,
 				&state->gprs.rip,
 				sizeof(u64),
 				false);
+		end1 = ktime_get_ns();
 
-		if (ret <= 0)
+		if (ret <= 0) {
+			trace_printk("failed to get enclave rip\n");
 			return ret;
+		}
 		if (state->gprs.rip != lwfp->attr->context0) {
-			//trace_printk("failed ip match current: %llx installed %llx\n",state->gprs.rip, lwfp->attr->context0);
+			trace_printk("failed ip match current: %llx installed %llx\n",state->gprs.rip, lwfp->attr->context0);
 			return 0;
 		}
 
+		start2 = ktime_get_ns();
 		ret = lwfp_sgx_access_enclave(
 			task,
 			(unsigned long)state->gprs_sgx_addr,
 			&state->gprs,
-			sizeof(state->gprs),
+			(size_t)SGX_GPRSGX_URSP_OFFSET,//read only general purpose
 			false);
+		end2 = ktime_get_ns();
 		if (ret <= 0) {
-			//trace_printk("could not read gprs value\n");
+			trace_printk("could not read gprs value\n");
 			return ret;
 		}
 
@@ -1356,8 +1421,8 @@ lwfp_match_sgx(struct lwfp *lwfp,
 			return 0;
 	}
 
-	memset(&state->regs, 0, sizeof(state->regs));
-
+	//memset(&state->regs, 0, sizeof(state->regs));
+	start3 = ktime_get_ns();
 	state->regs.ax = state->gprs.rax;
 	state->regs.bx = state->gprs.rbx;
 	state->regs.cx = state->gprs.rcx;
@@ -1380,7 +1445,10 @@ lwfp_match_sgx(struct lwfp *lwfp,
 	state->regs.ip = state->gprs.rip;
 	//trace_printk("enclave ip is %lx\n", state->regs.ip);
 
-	return lwfp_match_regs_attr(lwfp->attr, &state->regs);
+	ret = lwfp_match_regs_attr(lwfp->attr, &state->regs);
+	end3 = ktime_get_ns();
+	trace_printk("duration0 (%lld) duration1 (%lld) duration2 (%lld) duration3 (%lld) \n", end0-start0, end1-start1, end2-start2, end3-start3);
+	return ret;
 }
 
 #if defined(CONFIG_KVM)
@@ -1412,21 +1480,21 @@ int lwfp_handle_kvm_exception_context(struct kvm_vcpu *vcpu,
 	pid = task_tgid_nr(current);
 	tid = task_pid_nr(current);
 
-	trace_printk("KVM_EXIT_DEBUG pid: %d tid: %d\n", pid, tid);
+	//trace_printk("KVM_EXIT_DEBUG pid: %d tid: %d\n", pid, tid);
 
 	proc_item = lwfp_get_process_node(pid);
 	if (!proc_item) {
-		trace_printk("process item not found\n");
+		//trace_printk("process item not found\n");
 		return orig_ret;
 	}
 
 	thread_item = lwfp_get_thread_node(proc_item, tid);
 	if (!thread_item) {
-		trace_printk("thread item not found\n");
+		//trace_printk("thread item not found\n");
 		process_node_put(proc_item);
 		return orig_ret;
 	}
-	trace_printk("vcpu ip is 0x%lx\n", instruction_pointer(regs));
+	//trace_printk("vcpu ip is 0x%lx\n", instruction_pointer(regs));
 
 	rcu_read_lock();
 
@@ -1612,7 +1680,7 @@ search_for_event(pid_t pid,
 
 	rcu_read_lock();
 
-	trace_printk("searching for event pid %d:tid %d , ip: %lx\n",pid,tid,regs->ip);
+	//trace_printk("searching for event pid %d:tid %d , ip: %lx\n",pid,tid,regs->ip);
 	list_for_each_entry_rcu(lwfp,
 				&thread_item->lwfp_list,
 				node) {
@@ -1632,7 +1700,7 @@ search_for_event(pid_t pid,
 			break;
 
 		case LWFP_TYPE_EXTENDED:
-			trace_printk("lwfp matching type extended\n");
+			//trace_printk("lwfp matching type extended\n");
 			if (instruction_pointer(regs) != lwfp->config1)
 				continue;
 
@@ -1643,10 +1711,14 @@ search_for_event(pid_t pid,
 //			//trace_printk("lwfp matching type sgx\n");
 			if (instruction_pointer(regs) != lwfp->config1)
 				continue;
+			u64 end ;
+			u64 start = ktime_get_ns();
 			found = lwfp_match_sgx(lwfp,
 					       current,
 					       regs,
 					       sgx_state);
+			end = ktime_get_ns();
+			trace_printk("sgx match took %lld\n",end-start);
 			break;
 
 		case LWFP_TYPE_VM:
@@ -1667,7 +1739,7 @@ search_for_event(pid_t pid,
 
 	if (found > 0 && !refcount_inc_not_zero(&lwfp->refs))
 		found = 0;
-	trace_printk("found lwfp of type %d\n", lwfp->type);
+	//trace_printk("found lwfp of type %d\n", lwfp->type);
 
 	rcu_read_unlock();
 
@@ -1819,11 +1891,18 @@ static int lwfp_event_init(struct perf_event *event)
 		return -EINVAL;
 //	trace_printk("create new event pid %d: tid %d\n",task_tgid_nr(current), task_pid_nr(current));
 
-	pid = task_tgid_nr(current);
-	tid = task_pid_nr(current);
+	//use hw target if it is present
+	if (event->hw.target) {
+		pid = task_tgid_nr(event->hw.target);
+		tid = task_pid_nr(event->hw.target);
+	} else  {
+		pid = task_tgid_nr(current);
+		tid = task_pid_nr(current);
+	}
 
-	trace_printk("create new event for pid %d tid %d config1 %llx config2 %llx\n",
-			pid ,tid, event->attr.config1, event->attr.config2);
+
+	//trace_printk("create new event for pid %d tid %d config1 %llx config2 %llx\n",
+	//		pid ,tid, event->attr.config1, event->attr.config2);
 
 
 	proc_item = get_process(pid);
@@ -1867,8 +1946,8 @@ static int lwfp_event_init(struct perf_event *event)
 		//trace_printk("failed to add new lwfp\n");
 		goto thread_cleanup;
 	} else {
-		trace_printk("added pid %d, tid %d, ip: %llx, type %d\n",
-				pid, tid, event->attr.config1, event->attr.bp_type);
+		//trace_printk("added pid %d, tid %d, ip: %llx, type %d\n",
+		//		pid, tid, event->attr.config1, event->attr.bp_type);
 	}
 //HERE WE ARE TO FIX THIS ISSUE!
 	add_event_to_thread(lwfp, thread);//add event to thread --> do this in add
