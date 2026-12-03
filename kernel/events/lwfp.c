@@ -1193,20 +1193,29 @@ lwfp_match_extended(struct lwfp *lwfp,
 	return ret;
 }
 
-int lwfp_report_extended_event(struct pt_regs *regs, u64 supported_flags)
+int lwfp_report_extended_event(struct pt_regs *regs, u64 *flags)
 {
 	struct process_node *proc;
 	struct thread_node *thread;
 	struct lwfp *lwfp;
+	struct pt_regs original_regs;
 	unsigned long irq_flags;
-	int ret = 0;
+	u64 combined_flags = 0;
+	int ret = -ENOENT;
+
+	if (!flags)
+		return -EINVAL;
+
+	*flags = 0;
 
 	if (!regs)
 		return -EINVAL;
 
+	original_regs = *regs;
+
 	proc = lwfp_get_process_node(task_tgid_nr(current));
 	if (!proc)
-		return 0;
+		return -ENOENT;
 
 	thread = lwfp_get_thread_node(proc, task_pid_nr(current));
 	if (!thread)
@@ -1215,19 +1224,21 @@ int lwfp_report_extended_event(struct pt_regs *regs, u64 supported_flags)
 	rcu_read_lock();
 	list_for_each_entry_rcu(lwfp, &thread->lwfp_list, node) {
 		if (lwfp->type != LWFP_TYPE_EXTENDED ||
-		    instruction_pointer(regs) != lwfp->config1 ||
-		    !lwfp_match_extended(lwfp, regs))
+		    instruction_pointer(&original_regs) != lwfp->config1 ||
+		    !lwfp_match_extended(lwfp, &original_regs))
 			continue;
+
+		combined_flags |= lwfp->attr->flags;
 
 		local_irq_save(irq_flags);
 		perf_bp_event(lwfp->event, regs);
 		local_irq_restore(irq_flags);
-		ret = lwfp_extended_handle_flags(lwfp, regs, supported_flags);
-		if (!ret)
-			ret = 1;
-		break;
+
+		ret = 1;
 	}
 	rcu_read_unlock();
+
+	*flags = combined_flags;
 	thread_node_put(thread);
 out_proc:
 	process_node_put(proc);
