@@ -508,7 +508,7 @@ lwfp_sgx_get_gprs_sgx_addr(struct task_struct *task, u64 enclave_base, u64 tcs_a
 
 	ret = lwfp_sgx_access_enclave(
 			task, &(((struct tcs*)tcs_addr)->ossa),
-			&tcs, 12,/*only obtain till oentry*/
+			&tcs.ossa, 12,/*only obtain till oentry*/
 			false);
 	if (ret != 12)
 		return NULL;
