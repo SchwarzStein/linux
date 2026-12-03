@@ -60,6 +60,53 @@ enum arm64_reg_idx {
 #define LWFP_FLAG_GSREG 		(1ULL << 2)
 #define LWFP_FLAG_FSREG   		(1ULL << 3)
 
+/*
+ * SGX register-read flags occupy the upper half of perf_lwfp_attr.flags.
+ * READ_FULL selects all listed registers, excluding URSP, URBP, EXITINFO,
+ * reserved bytes and AEX-notify. FSBASE/GSBASE are forwarded in synthetic
+ * pt_regs.ss/cs, respectively. Read flags fetch registers for BPF without
+ * matching them. A register in perf_lwfp_attr.match is fetched and compared
+ * with perf_lwfp_attr.regs, regardless of its read flag.
+ */
+#define LWFP_FLAG_READ_RAX		(1ULL << 32)
+#define LWFP_FLAG_READ_RBX		(1ULL << 33)
+#define LWFP_FLAG_READ_RCX		(1ULL << 34)
+#define LWFP_FLAG_READ_RDX		(1ULL << 35)
+#define LWFP_FLAG_READ_RSI		(1ULL << 36)
+#define LWFP_FLAG_READ_RDI		(1ULL << 37)
+#define LWFP_FLAG_READ_RBP		(1ULL << 38)
+#define LWFP_FLAG_READ_RSP		(1ULL << 39)
+#define LWFP_FLAG_READ_R8		(1ULL << 40)
+#define LWFP_FLAG_READ_R9		(1ULL << 41)
+#define LWFP_FLAG_READ_R10		(1ULL << 42)
+#define LWFP_FLAG_READ_R11		(1ULL << 43)
+#define LWFP_FLAG_READ_R12		(1ULL << 44)
+#define LWFP_FLAG_READ_R13		(1ULL << 45)
+#define LWFP_FLAG_READ_R14		(1ULL << 46)
+#define LWFP_FLAG_READ_R15		(1ULL << 47)
+#define LWFP_FLAG_READ_RFLAGS		(1ULL << 48)
+#define LWFP_FLAG_READ_GSBASE		(1ULL << 49)
+#define LWFP_FLAG_READ_FSBASE		(1ULL << 50)
+#define LWFP_FLAG_READ_FULL		(LWFP_FLAG_READ_RAX | \
+					 LWFP_FLAG_READ_RBX | \
+					 LWFP_FLAG_READ_RCX | \
+					 LWFP_FLAG_READ_RDX | \
+					 LWFP_FLAG_READ_RSI | \
+					 LWFP_FLAG_READ_RDI | \
+					 LWFP_FLAG_READ_RBP | \
+					 LWFP_FLAG_READ_RSP | \
+					 LWFP_FLAG_READ_R8 | \
+					 LWFP_FLAG_READ_R9 | \
+					 LWFP_FLAG_READ_R10 | \
+					 LWFP_FLAG_READ_R11 | \
+					 LWFP_FLAG_READ_R12 | \
+					 LWFP_FLAG_READ_R13 | \
+					 LWFP_FLAG_READ_R14 | \
+					 LWFP_FLAG_READ_R15 | \
+					 LWFP_FLAG_READ_RFLAGS | \
+					 LWFP_FLAG_READ_GSBASE | \
+					 LWFP_FLAG_READ_FSBASE)
+
 /*TODO: compile guards*/
 extern int init_lwfp(void);
 

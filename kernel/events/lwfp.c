@@ -26,6 +26,7 @@
 #include <linux/module.h>
 #include <linux/percpu.h>
 #include <linux/sched.h>
+#include <linux/sched/mm.h>
 #include <linux/init.h>
 #include <linux/slab.h>
 #include <linux/list.h>
@@ -224,6 +225,7 @@ struct lwfp_context {
 struct lwfp_sgx_match_state {
 	gprs_t gprs;
 	u64 gprs_sgx_addr;
+	u32 loaded_regs;
 	bool gprs_valid;
 	struct pt_regs regs;
 };
@@ -435,49 +437,8 @@ static int lwfp_kvm_handle_flags(struct lwfp *lwfp,
 }
 
 /*
- * Validate that [addr, addr + len) is:
- *   - a userspace range (access_ok())
- *   - fully contained within a single VMA belonging to task->mm
- *
- * This must be called before any read/write into enclave memory,
- * since gprs_sgx_addr is derived from user-controlled enclave_base,
- * ssa_framesize, and TCS values.
- */
-static int lwfp_sgx_validate_user_range(struct task_struct *task,
-					unsigned long addr,
-					size_t len)
-{
-	struct mm_struct *mm;
-	struct vm_area_struct *vma;
-	int ret = -EFAULT;
-
-	if (!task || !task->mm || !len)
-		return -EINVAL;
-
-	mm = task->mm;
-
-	mmap_read_lock(mm);
-
-	vma = find_vma(mm, addr);
-	if (!vma || vma->vm_start > addr)
-		goto out_unlock;
-
-	if (addr + len > vma->vm_end)
-		goto out_unlock;
-
-	ret = 0;
-	//trace_printk("sgx validate succeeded\n");
-
-out_unlock:
-	mmap_read_unlock(mm);
-
-	return ret;
-}
-
-/*
- * Read or write the GPRSGX area for a remote task, after validating
- * that [addr, addr + len) is a userspace range fully contained in
- * the task's mm.
+ * Access an SGX VMA directly to avoid the generic GUP path in
+ * access_process_vm(). The VMA lock keeps the callback and its mapping stable.
  */
 static int lwfp_sgx_access_enclave(struct task_struct *task,
 				   unsigned long addr,
@@ -485,35 +446,52 @@ static int lwfp_sgx_access_enclave(struct task_struct *task,
 				   size_t len,
 				   bool write)
 {
+#ifndef CONFIG_X86_SGX
+	(void)task;
+	(void)addr;
+	(void)buf;
+	(void)len;
+	(void)write;
+	return -EOPNOTSUPP;
+#else
+	struct mm_struct *mm;
+	struct vm_area_struct *vma;
 	int ret;
-	int access_ret;
 
-	if (!task || !task->mm || !addr || !buf || !len)
+	if (!task || !addr || !buf || !len)
 		return -EINVAL;
 
-	ret = lwfp_sgx_validate_user_range(task, addr, len);
-	if (ret < 0) {
-		//trace_printk("failed access enclave: validate user range 0x%lx len %ld\n", addr, len);
-		return ret;
+	mm = get_task_mm(task);
+	if (!mm)
+		return -EINVAL;
+
+	mmap_read_lock(mm);
+
+	vma = find_vma(mm, addr);
+	if (!vma || addr < vma->vm_start || addr >= vma->vm_end ||
+	    len > vma->vm_end - addr ||
+	    (vma->vm_flags & (VM_IO | VM_PFNMAP)) != (VM_IO | VM_PFNMAP) ||
+	    !vma->vm_ops ||
+	    !vma->vm_ops->access) {
+		ret = -EFAULT;
+		goto out_unlock;
 	}
 
-	access_ret = access_process_vm(task,
-				       addr,
-				       buf,
-				       len,
-				       write ? FOLL_WRITE : 0);
-	if (access_ret != len) {
-		//trace_printk("access enclave error accessing 0x%lx:<%ld>\n",addr,len);
-		return -EFAULT;
-	}
+	ret = vma->vm_ops->access(vma, addr, buf, (int)len, write);
+	if (ret >= 0 && ret != (int)len)
+		ret = -EFAULT;
 
-	return access_ret;
+out_unlock:
+	mmap_read_unlock(mm);
+	mmput(mm);
+
+	return ret;
+#endif
 }
 
 /*
- * Compute the GPRSGX address for a given TCS within the enclave,
- * validating that the resulting address range lies within the
- * task's enclave VMA before returning it.
+ * Compute the GPRSGX address for a given TCS. Each subsequent access validates
+ * that its range lies within the task's SGX VMA.
  */
 static void *
 lwfp_sgx_get_gprs_sgx_addr(struct task_struct *task, u64 enclave_base, u64 tcs_addr,
@@ -1270,7 +1248,8 @@ lwfp_match_vm(struct lwfp *lwfp,
  *   1. regs->bx (host exception context) is the current TCS.
  *   2. Confirm the TCS belongs to this lwfp's enclave.
  *   3. Compute + validate the GPRSGX address (userspace, in-VMA).
- *   4. Read the GPRSGX area once and cache it in sgx_state.
+ *   4. Read RIP first, then fetch only matched or explicitly requested
+ *      registers, caching them in sgx_state.
  *   5. Rebuild a local pt_regs from the cached gprs_t.
  *   6. Run the generic attribute matcher against that local
  *      pt_regs; this handles the enclave-internal IP automatically
@@ -1278,6 +1257,154 @@ lwfp_match_vm(struct lwfp *lwfp,
  *
  * The host regs->ip (interruption IP) is never compared here.
  */
+enum lwfp_sgx_reg_index {
+	LWFP_SGX_REG_RAX,
+	LWFP_SGX_REG_RCX,
+	LWFP_SGX_REG_RDX,
+	LWFP_SGX_REG_RBX,
+	LWFP_SGX_REG_RSP,
+	LWFP_SGX_REG_RBP,
+	LWFP_SGX_REG_RSI,
+	LWFP_SGX_REG_RDI,
+	LWFP_SGX_REG_R8,
+	LWFP_SGX_REG_R9,
+	LWFP_SGX_REG_R10,
+	LWFP_SGX_REG_R11,
+	LWFP_SGX_REG_R12,
+	LWFP_SGX_REG_R13,
+	LWFP_SGX_REG_R14,
+	LWFP_SGX_REG_R15,
+	LWFP_SGX_REG_RFLAGS,
+	LWFP_SGX_REG_RIP,
+	LWFP_SGX_REG_FSBASE,
+	LWFP_SGX_REG_GSBASE,
+	LWFP_SGX_REG_COUNT,
+};
+
+struct lwfp_sgx_reg_desc {
+	u16 offset;
+	u8 index;
+	u64 read_flag;
+	u64 match_mask;
+};
+
+static const struct lwfp_sgx_reg_desc lwfp_sgx_reg_descs[] = {
+	{ offsetof(gprs_t, rax), LWFP_SGX_REG_RAX, LWFP_FLAG_READ_RAX,
+	  BIT_ULL(X86_REG_RAX) },
+	{ offsetof(gprs_t, rcx), LWFP_SGX_REG_RCX, LWFP_FLAG_READ_RCX,
+	  BIT_ULL(X86_REG_RCX) },
+	{ offsetof(gprs_t, rdx), LWFP_SGX_REG_RDX, LWFP_FLAG_READ_RDX,
+	  BIT_ULL(X86_REG_RDX) },
+	{ offsetof(gprs_t, rbx), LWFP_SGX_REG_RBX, LWFP_FLAG_READ_RBX,
+	  BIT_ULL(X86_REG_RBX) },
+	{ offsetof(gprs_t, rsp), LWFP_SGX_REG_RSP, LWFP_FLAG_READ_RSP,
+	  BIT_ULL(X86_REG_RSP) },
+	{ offsetof(gprs_t, rbp), LWFP_SGX_REG_RBP, LWFP_FLAG_READ_RBP,
+	  BIT_ULL(X86_REG_RBP) },
+	{ offsetof(gprs_t, rsi), LWFP_SGX_REG_RSI, LWFP_FLAG_READ_RSI,
+	  BIT_ULL(X86_REG_RSI) },
+	{ offsetof(gprs_t, rdi), LWFP_SGX_REG_RDI, LWFP_FLAG_READ_RDI,
+	  BIT_ULL(X86_REG_RDI) },
+	{ offsetof(gprs_t, r8), LWFP_SGX_REG_R8, LWFP_FLAG_READ_R8,
+	  BIT_ULL(X86_REG_R8) },
+	{ offsetof(gprs_t, r9), LWFP_SGX_REG_R9, LWFP_FLAG_READ_R9,
+	  BIT_ULL(X86_REG_R9) },
+	{ offsetof(gprs_t, r10), LWFP_SGX_REG_R10, LWFP_FLAG_READ_R10,
+	  BIT_ULL(X86_REG_R10) },
+	{ offsetof(gprs_t, r11), LWFP_SGX_REG_R11, LWFP_FLAG_READ_R11,
+	  BIT_ULL(X86_REG_R11) },
+	{ offsetof(gprs_t, r12), LWFP_SGX_REG_R12, LWFP_FLAG_READ_R12,
+	  BIT_ULL(X86_REG_R12) },
+	{ offsetof(gprs_t, r13), LWFP_SGX_REG_R13, LWFP_FLAG_READ_R13,
+	  BIT_ULL(X86_REG_R13) },
+	{ offsetof(gprs_t, r14), LWFP_SGX_REG_R14, LWFP_FLAG_READ_R14,
+	  BIT_ULL(X86_REG_R14) },
+	{ offsetof(gprs_t, r15), LWFP_SGX_REG_R15, LWFP_FLAG_READ_R15,
+	  BIT_ULL(X86_REG_R15) },
+	{ offsetof(gprs_t, rflags), LWFP_SGX_REG_RFLAGS,
+	  LWFP_FLAG_READ_RFLAGS, 0 },
+	{ offsetof(gprs_t, rip), LWFP_SGX_REG_RIP, 0, 0 },
+	{ offsetof(gprs_t, fsbase), LWFP_SGX_REG_FSBASE,
+	  LWFP_FLAG_READ_FSBASE, 0 },
+	{ offsetof(gprs_t, gsbase), LWFP_SGX_REG_GSBASE,
+	  LWFP_FLAG_READ_GSBASE, 0 },
+};
+
+static u32 lwfp_sgx_required_regs(const struct perf_lwfp_attr *attr)
+{
+	u32 required = BIT(LWFP_SGX_REG_RIP);
+	unsigned int i;
+
+	if (attr->flags & LWFP_FLAG_SINGLE_STEP)
+		required |= BIT(LWFP_SGX_REG_RFLAGS);
+
+	for (i = 0; i < ARRAY_SIZE(lwfp_sgx_reg_descs); i++) {
+		const struct lwfp_sgx_reg_desc *desc = &lwfp_sgx_reg_descs[i];
+
+		if ((attr->flags & desc->read_flag) ||
+		    (attr->match & desc->match_mask))
+			required |= BIT(desc->index);
+	}
+
+	return required;
+}
+
+static int lwfp_sgx_read_regs(struct task_struct *task,
+			      struct lwfp_sgx_match_state *state,
+			      const struct perf_lwfp_attr *attr,
+			      u32 required)
+{
+	unsigned int i = 0;
+	int ret;
+
+	while (i < ARRAY_SIZE(lwfp_sgx_reg_descs)) {
+		const struct lwfp_sgx_reg_desc *desc = &lwfp_sgx_reg_descs[i];
+		unsigned int start, end, j;
+		unsigned long offset;
+		size_t len;
+
+		if (!(required & BIT(desc->index)) ||
+		    (state->loaded_regs & BIT(desc->index))) {
+			i++;
+			continue;
+		}
+
+		start = i;
+		end = i + 1;
+		while (end < ARRAY_SIZE(lwfp_sgx_reg_descs)) {
+			const struct lwfp_sgx_reg_desc *prev =
+				&lwfp_sgx_reg_descs[end - 1];
+			const struct lwfp_sgx_reg_desc *next =
+				&lwfp_sgx_reg_descs[end];
+
+			if (!(required & BIT(next->index)) ||
+			    (state->loaded_regs & BIT(next->index)) ||
+			    next->offset != prev->offset + sizeof(u64))
+				break;
+			end++;
+		}
+
+		offset = lwfp_sgx_reg_descs[start].offset;
+		len = lwfp_sgx_reg_descs[end - 1].offset + sizeof(u64) -
+		      offset;
+		ret = lwfp_sgx_access_enclave(task,
+					      state->gprs_sgx_addr + offset,
+					      (u8 *)&state->gprs + offset,
+					      len, false);
+		if (ret < 0)
+			return ret;
+		if (ret != (int)len)
+			return -EFAULT;
+
+		for (j = start; j < end; j++)
+			state->loaded_regs |=
+				BIT(lwfp_sgx_reg_descs[j].index);
+		i = end;
+	}
+
+	return 0;
+}
+
 static int
 lwfp_match_sgx(struct lwfp *lwfp,
 	       struct task_struct *task,
@@ -1286,6 +1413,7 @@ lwfp_match_sgx(struct lwfp *lwfp,
 {
 	u64 tcs_addr;
 	u64 rip_addr;
+	u32 required;
 	size_t i;
 	int ret;
 
@@ -1334,51 +1462,59 @@ lwfp_match_sgx(struct lwfp *lwfp,
 
 		if (ret <= 0)
 			return ret;
-		if (state->gprs.rip != lwfp->attr->context0) {
-			//trace_printk("failed ip match current: %llx installed %llx\n",state->gprs.rip, lwfp->attr->context0);
-			return 0;
-		}
-
-		ret = lwfp_sgx_access_enclave(
-			task,
-			(unsigned long)state->gprs_sgx_addr,
-			&state->gprs,
-			sizeof(state->gprs),
-			false);
-		if (ret <= 0) {
-			//trace_printk("could not read gprs value\n");
-			return ret;
-		}
-
+		state->loaded_regs |= BIT(LWFP_SGX_REG_RIP);
 		state->gprs_valid = true;
-	} else {//state is valid, check RIP and short cut
-		if (state->gprs.rip != lwfp->attr->context0)
-			return 0;
 	}
+
+	if (state->gprs.rip != lwfp->attr->context0)
+		return 0;
+
+	required = lwfp_sgx_required_regs(lwfp->attr);
+	ret = lwfp_sgx_read_regs(task, state, lwfp->attr, required);
+	if (ret)
+		return ret;
 
 	memset(&state->regs, 0, sizeof(state->regs));
 
-	state->regs.ax = state->gprs.rax;
-	state->regs.bx = state->gprs.rbx;
-	state->regs.cx = state->gprs.rcx;
-	state->regs.dx = state->gprs.rdx;
-	state->regs.si = state->gprs.rsi;
-	state->regs.di = state->gprs.rdi;
-	state->regs.bp = state->gprs.rbp;
-	state->regs.sp = state->gprs.rsp;
-
-	state->regs.r8 = state->gprs.r8;
-	state->regs.r9 = state->gprs.r9;
-	state->regs.r10 = state->gprs.r10;
-	state->regs.r11 = state->gprs.r11;
-	state->regs.r12 = state->gprs.r12;
-	state->regs.r13 = state->gprs.r13;
-	state->regs.r14 = state->gprs.r14;
-	state->regs.r15 = state->gprs.r15;
-
-	state->regs.flags = state->gprs.rflags;
+	if (required & BIT(LWFP_SGX_REG_RAX))
+		state->regs.ax = state->gprs.rax;
+	if (required & BIT(LWFP_SGX_REG_RBX))
+		state->regs.bx = state->gprs.rbx;
+	if (required & BIT(LWFP_SGX_REG_RCX))
+		state->regs.cx = state->gprs.rcx;
+	if (required & BIT(LWFP_SGX_REG_RDX))
+		state->regs.dx = state->gprs.rdx;
+	if (required & BIT(LWFP_SGX_REG_RSI))
+		state->regs.si = state->gprs.rsi;
+	if (required & BIT(LWFP_SGX_REG_RDI))
+		state->regs.di = state->gprs.rdi;
+	if (required & BIT(LWFP_SGX_REG_RBP))
+		state->regs.bp = state->gprs.rbp;
+	if (required & BIT(LWFP_SGX_REG_RSP))
+		state->regs.sp = state->gprs.rsp;
+	if (required & BIT(LWFP_SGX_REG_R8))
+		state->regs.r8 = state->gprs.r8;
+	if (required & BIT(LWFP_SGX_REG_R9))
+		state->regs.r9 = state->gprs.r9;
+	if (required & BIT(LWFP_SGX_REG_R10))
+		state->regs.r10 = state->gprs.r10;
+	if (required & BIT(LWFP_SGX_REG_R11))
+		state->regs.r11 = state->gprs.r11;
+	if (required & BIT(LWFP_SGX_REG_R12))
+		state->regs.r12 = state->gprs.r12;
+	if (required & BIT(LWFP_SGX_REG_R13))
+		state->regs.r13 = state->gprs.r13;
+	if (required & BIT(LWFP_SGX_REG_R14))
+		state->regs.r14 = state->gprs.r14;
+	if (required & BIT(LWFP_SGX_REG_R15))
+		state->regs.r15 = state->gprs.r15;
+	if (required & BIT(LWFP_SGX_REG_RFLAGS))
+		state->regs.flags = state->gprs.rflags;
+	if (required & BIT(LWFP_SGX_REG_GSBASE))
+		state->regs.cs = state->gprs.gsbase;
+	if (required & BIT(LWFP_SGX_REG_FSBASE))
+		state->regs.ss = state->gprs.fsbase;
 	state->regs.ip = state->gprs.rip;
-	//trace_printk("enclave ip is %lx\n", state->regs.ip);
 
 	return lwfp_match_regs_attr(lwfp->attr, &state->regs);
 }
@@ -1811,6 +1947,13 @@ static int lwfp_event_init(struct perf_event *event)
 	//event->parent, event, event->pmu_private);
 	if (event->attr.type != PERF_TYPE_LWFP)
 		return -ENOENT;
+
+	if (event->attr.exclude_kernel || event->attr.exclude_user)
+		return -EINVAL;
+
+	if (event->attr.bp_type != LWFP_TYPE_VM &&
+	    event->attr.config1 >= TASK_SIZE)
+		return -EINVAL;
 
 	if ((event->attr.bp_type == LWFP_TYPE_VM ||
 	     event->attr.bp_type == LWFP_TYPE_SGX ||
