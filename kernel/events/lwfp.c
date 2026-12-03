@@ -458,6 +458,8 @@ static int lwfp_sgx_access_enclave(struct task_struct *task,
 	struct vm_area_struct *vma;
 	int ret;
 
+	trace_printk("reading %ld data from enclave\n",len);
+
 	if (!task || !addr || !buf || !len)
 		return -EINVAL;
 
@@ -498,17 +500,17 @@ lwfp_sgx_get_gprs_sgx_addr(struct task_struct *task, u64 enclave_base, u64 tcs_a
 			 u32 ssa_framesize)
 {
 	u64 gprs_sgx_addr;
-	struct tcs tcs;
+	struct tcs tcs = {0};
 	int ret;
 
 	if (!task || !tcs_addr || !ssa_framesize)
 		return NULL;
 
 	ret = lwfp_sgx_access_enclave(
-			task, tcs_addr,
-			&tcs, 40,/*only obtain till oentry*/
+			task, &(((struct tcs*)tcs_addr)->ossa),
+			&tcs, 12,/*only obtain till oentry*/
 			false);
-	if (ret != 40)
+	if (ret != 12)
 		return NULL;
 
 	if (tcs.cssa == 0 || tcs.ossa == 0)
@@ -2026,7 +2028,7 @@ static int lwfp_event_init(struct perf_event *event)
 		goto thread_cleanup;
 	} //else {
 	//	trace_printk("added pid %d, tid %d, ip: %llx, type %d\n",
-				pid, tid, event->attr.config1, event->attr.bp_type);
+//				pid, tid, event->attr.config1, event->attr.bp_type);
 //	}
 //HERE WE ARE TO FIX THIS ISSUE!
 	add_event_to_thread(lwfp, thread);//add event to thread --> do this in add
