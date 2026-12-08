@@ -354,6 +354,7 @@ lwfp_match_regs_attr(const struct perf_lwfp_attr *attr,
 #else
 		reg_value = 0;
 #endif
+		//trace_printk("matching %llx to reg %llx",attr->regs[bit_index],reg_value);
 		if (reg_value != attr->regs[bit_index])
 			return 0;
 
@@ -458,7 +459,7 @@ static int lwfp_sgx_access_enclave(struct task_struct *task,
 	struct vm_area_struct *vma;
 	int ret;
 
-	trace_printk("reading %ld data from enclave\n",len);
+	//trace_printk("reading %ld data from enclave\n",len);
 
 	if (!task || !addr || !buf || !len)
 		return -EINVAL;
@@ -622,6 +623,7 @@ static int execute_event(struct lwfp *target,
 			struct lwfp_sgx_match_state *sgx_state)
 {
 	unsigned long flags;
+	int ret;
 
 	if (!target || !target->event || !regs)
 		return -1;
@@ -638,8 +640,7 @@ static int execute_event(struct lwfp *target,
 		local_irq_save(flags);
 		perf_bp_event(target->event, regs);
 		local_irq_restore(flags);
-		return lwfp_handle_flags(target, regs, NULL, NULL, 0);
-
+		return 1;
 	case LWFP_TYPE_SGX:
 		if (!sgx_state || !sgx_state->gprs_valid) {
 			//trace_printk("SGX: sgx_state or invalid gprs\n");
@@ -650,11 +651,12 @@ static int execute_event(struct lwfp *target,
 		local_irq_save(flags);
 		perf_bp_event(target->event, &sgx_state->regs);
 		local_irq_restore(flags);
-		return lwfp_sgx_handle_flags(target,
+		ret = lwfp_sgx_handle_flags(target,
 					     current,
 					     sgx_state->gprs_sgx_addr,
 					     &sgx_state->regs);
-
+		if (ret >= 0) return 1;
+		return -1;
 	case LWFP_TYPE_VM:
 		pr_err_ratelimited(
 			"lwfp: unexpected LWFP_TYPE_VM in INT3 notifier; "
@@ -675,7 +677,9 @@ int lwfp_exceptions_notify(struct notifier_block *unused,
 	struct pt_regs *regs;
 	struct lwfp *lwfp;
 	int ret;
-
+	u64 start;
+	u64 end;
+	start = ktime_get_ns();
 	sgx_state.gprs_valid = 0;
 
 	if (val != DIE_INT3)
@@ -692,8 +696,9 @@ int lwfp_exceptions_notify(struct notifier_block *unused,
 				task_pid_nr(current),
 				regs,
 				&sgx_state);
+	end = ktime_get_ns();
 	if (!lwfp) {
-		trace_printk("failed to find event\n");
+		//trace_printk("duration in kernel is %lld\n",end-start);
 		return NOTIFY_DONE;
 	}
 
@@ -709,7 +714,7 @@ int lwfp_exceptions_notify(struct notifier_block *unused,
 
 static struct notifier_block lwfp_exceptions_nb = {
 	.notifier_call = lwfp_exceptions_notify,
-	.priority = 0x7fffffff,
+	.priority = 0x7ffffffe,
 };
 
 static int remove_and_free_lwfp(struct thread_node *thread,
@@ -1565,7 +1570,7 @@ int lwfp_handle_kvm_exception_context(struct kvm_vcpu *vcpu,
 
 	proc_item = lwfp_get_process_node(pid);
 	if (!proc_item) {
-		trace_printk("process item not found\n");
+	//	trace_printk("process item not found\n");
 		return orig_ret;
 	}
 
@@ -1748,7 +1753,7 @@ search_for_event(pid_t pid,
 
 	proc_item = lwfp_get_process_node(pid);
 	if (!proc_item) {
-		trace_printk("process not found %d\n", pid);
+	//	trace_printk("process not found %d\n", pid);
 		return NULL;
 	}
 
@@ -1781,9 +1786,9 @@ search_for_event(pid_t pid,
 			break;
 
 		case LWFP_TYPE_EXTENDED:
-			//trace_printk("lwfp matching type extended\n");
 			if (instruction_pointer(regs) != lwfp->config1)
 				continue;
+			//trace_printk("lwfp matching type extended\n");
 
 			found = lwfp_match_extended(lwfp, regs);
 			break;
