@@ -651,10 +651,13 @@ static int execute_event(struct lwfp *target,
 		local_irq_save(flags);
 		perf_bp_event(target->event, &sgx_state->regs);
 		local_irq_restore(flags);
+		local_irq_save(flags);
+		local_irq_enable();
 		ret = lwfp_sgx_handle_flags(target,
 					     current,
 					     sgx_state->gprs_sgx_addr,
 					     &sgx_state->regs);
+		local_irq_restore(flags);
 		if (ret >= 0) return 1;
 		return -1;
 	case LWFP_TYPE_VM:
@@ -1747,6 +1750,7 @@ search_for_event(pid_t pid,
 	struct thread_node *thread_item;
 	struct lwfp *lwfp;
 	int found = 0;
+	unsigned long irq_flags;
 
 	if (!regs || !sgx_state)
 		return NULL;
@@ -1797,10 +1801,13 @@ search_for_event(pid_t pid,
 //			//trace_printk("lwfp matching type sgx\n");
 			if (instruction_pointer(regs) != lwfp->config1)
 				continue;
+			local_irq_save(irq_flags);
+			local_irq_enable();
 			found = lwfp_match_sgx(lwfp,
 					       current,
 					       regs,
 					       sgx_state);
+			local_irq_restore(irq_flags);
 			break;
 
 		case LWFP_TYPE_VM:
