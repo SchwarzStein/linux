@@ -62,6 +62,14 @@ static inline void lwfp_check_irq_state(const char *where,
 			     where, disabled, expected_disabled);
 }
 
+static inline void lwfp_restore_irq_state(unsigned long flags)
+{
+	if (irqs_disabled_flags(flags))
+		local_irq_disable();
+	else
+		local_irq_restore(flags);
+}
+
 #if defined(__x86_64__)
 static const int arch_reg_offsets[MAX_REGISTER_MATCH_COUNT] = {
 	[X86_REG_RAX] = offsetof(struct pt_regs, ax),
@@ -672,7 +680,7 @@ static int execute_event(struct lwfp *target,
 					     sgx_state->gprs_sgx_addr,
 					     &sgx_state->regs);
 		lwfp_check_irq_state("after SGX flag writes", false);
-		local_irq_restore(flags);
+		lwfp_restore_irq_state(flags);
 		lwfp_check_irq_state("after SGX flag-write restore",
 				     irqs_disabled_flags(flags));
 		if (ret >= 0) return 1;
@@ -1836,7 +1844,7 @@ search_for_event(pid_t pid,
 					       regs,
 					       sgx_state);
 			lwfp_check_irq_state("after SGX match", false);
-			local_irq_restore(irq_flags);
+			lwfp_restore_irq_state(irq_flags);
 			lwfp_check_irq_state("after SGX match restore",
 					     irqs_disabled_flags(irq_flags));
 			break;
