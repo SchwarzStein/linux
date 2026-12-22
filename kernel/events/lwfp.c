@@ -52,6 +52,16 @@
 #define LWFP_MODULE_WIDTH	4
 #define PROC_TABLE_WIDTH	4
 
+static inline void lwfp_check_irq_state(const char *where,
+					bool expected_disabled)
+{
+	bool disabled = irqs_disabled();
+
+	if (disabled != expected_disabled)
+		trace_printk("LWFP IRQ mismatch at %s: disabled=%d expected=%d\n",
+			     where, disabled, expected_disabled);
+}
+
 #if defined(__x86_64__)
 static const int arch_reg_offsets[MAX_REGISTER_MATCH_COUNT] = {
 	[X86_REG_RAX] = offsetof(struct pt_regs, ax),
@@ -649,15 +659,22 @@ static int execute_event(struct lwfp *target,
 
 		//trace_printk("executing SGX\n");
 		local_irq_save(flags);
+		lwfp_check_irq_state("before perf_bp_event", true);
 		perf_bp_event(target->event, &sgx_state->regs);
+		lwfp_check_irq_state("after perf_bp_event", true);
 		local_irq_restore(flags);
+		lwfp_check_irq_state("after perf_bp_event restore", irqs_disabled_flags(flags));
 		local_irq_save(flags);
 		local_irq_enable();
+		lwfp_check_irq_state("before SGX flag writes", false);
 		ret = lwfp_sgx_handle_flags(target,
 					     current,
 					     sgx_state->gprs_sgx_addr,
 					     &sgx_state->regs);
+		lwfp_check_irq_state("after SGX flag writes", false);
 		local_irq_restore(flags);
+		lwfp_check_irq_state("after SGX flag-write restore",
+				     irqs_disabled_flags(flags));
 		if (ret >= 0) return 1;
 		return -1;
 	case LWFP_TYPE_VM:
@@ -695,23 +712,31 @@ int lwfp_exceptions_notify(struct notifier_block *unused,
 
 	if (!user_mode(regs))
 		return NOTIFY_DONE;
+	lwfp_check_irq_state("#BP notifier entry", true);
 	lwfp = search_for_event(task_tgid_nr(current),
 				task_pid_nr(current),
 				regs,
 				&sgx_state);
+	lwfp_check_irq_state("after event lookup", true);
 	end = ktime_get_ns();
 	if (!lwfp) {
 		//trace_printk("duration in kernel is %lld\n",end-start);
+		lwfp_check_irq_state("#BP notifier no-match exit", true);
 		return NOTIFY_DONE;
 	}
 
 	ret = execute_event(lwfp, regs, &sgx_state);
+	lwfp_check_irq_state("after execute_event", true);
 
 	lwfp_put(lwfp);
+	lwfp_check_irq_state("after event reference release", true);
 
-	if (ret < 0)
+	if (ret < 0) {
+		lwfp_check_irq_state("#BP notifier error exit", true);
 		return NOTIFY_DONE;
+	}
 
+	lwfp_check_irq_state("#BP notifier handled exit", true);
 	return NOTIFY_STOP;
 }
 
@@ -1801,13 +1826,19 @@ search_for_event(pid_t pid,
 //			//trace_printk("lwfp matching type sgx\n");
 			if (instruction_pointer(regs) != lwfp->config1)
 				continue;
+			lwfp_check_irq_state("before SGX match save", true);
 			local_irq_save(irq_flags);
+			lwfp_check_irq_state("after SGX match save", true);
 			local_irq_enable();
+			lwfp_check_irq_state("before SGX match", false);
 			found = lwfp_match_sgx(lwfp,
 					       current,
 					       regs,
 					       sgx_state);
+			lwfp_check_irq_state("after SGX match", false);
 			local_irq_restore(irq_flags);
+			lwfp_check_irq_state("after SGX match restore",
+					     irqs_disabled_flags(irq_flags));
 			break;
 
 		case LWFP_TYPE_VM:
